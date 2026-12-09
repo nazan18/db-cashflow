@@ -30,7 +30,7 @@ function init() {
         date DATE NOT NULL,
         name TEXT NOT NULL,
         category TEXT NOT NULL DEFAULT '',
-        amount BIGINT NOT NULL CHECK (amount > 0),
+        amount NUMERIC(15,2) NOT NULL CHECK (amount > 0),
         note TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
       await sql`CREATE INDEX IF NOT EXISTS idx_tx_owner_date ON transactions(owner, date DESC)`;
@@ -39,12 +39,20 @@ function init() {
         owner TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE ON UPDATE CASCADE,
         date DATE NOT NULL,
         description TEXT NOT NULL,
-        amount BIGINT NOT NULL CHECK (amount > 0),
+        amount NUMERIC(15,2) NOT NULL CHECK (amount > 0),
         proof TEXT NOT NULL DEFAULT '',
         note TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending','Disetujui','Ditolak')),
         reason TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+      for (const t of ['transactions', 'reimbursements']) {
+        const [c] = await sql`SELECT data_type FROM information_schema.columns
+          WHERE table_schema = current_schema() AND table_name = ${t} AND column_name = 'amount'`;
+        if (c && c.data_type === 'bigint') {
+          if (t === 'transactions') await sql`ALTER TABLE transactions ALTER COLUMN amount TYPE NUMERIC(15,2) USING amount::numeric`;
+          else await sql`ALTER TABLE reimbursements ALTER COLUMN amount TYPE NUMERIC(15,2) USING amount::numeric`;
+        }
+      }
       const [{ n }] = await sql`SELECT count(*)::int AS n FROM users`;
       if (n === 0) {
         const au = (process.env.ADMIN_USERNAME || 'admin').toLowerCase();
@@ -85,8 +93,9 @@ async function currentUser(req) {
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 function checkAmount(v) {
   const n = Number(v);
-  if (!Number.isInteger(n) || n <= 0 || n > MAX_AMOUNT) bad('Jumlah harus bilangan bulat positif.');
-  return n;
+  if (!Number.isFinite(n) || n <= 0 || n > MAX_AMOUNT || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6)
+    bad('Jumlah harus lebih dari 0 dengan maksimal 2 angka desimal.');
+  return Math.round(n * 100) / 100;
 }
 function checkDate(v) {
   if (!DATE.test(String(v)) || isNaN(Date.parse(v))) bad('Tanggal tidak valid.');
@@ -96,8 +105,6 @@ function checkPassword(p) {
   if (typeof p !== 'string' || p.length < 8) bad('Password minimal 8 karakter.');
   return p;
 }
-
-const TX_COLS = sql`id, owner, type, to_char(date,'YYYY-MM-DD') AS date, name, category, amount::float8 AS amount, note`;
 
 /* ---------- Router ---------- */
 export default async function handler(req, res) {
@@ -141,8 +148,8 @@ export default async function handler(req, res) {
       if (!r1 && m === 'GET') {
         const all = isAdmin && url.searchParams.get('all') === '1';
         const rows = all
-          ? await sql`SELECT ${TX_COLS} FROM transactions ORDER BY date DESC, created_at DESC`
-          : await sql`SELECT ${TX_COLS} FROM transactions WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
+          ? await sql`SELECT id, owner, type, to_char(date,'YYYY-MM-DD') AS date, name, category, amount::float8 AS amount, note, created_at FROM transactions ORDER BY date DESC, created_at DESC`
+          : await sql`SELECT id, owner, type, to_char(date,'YYYY-MM-DD') AS date, name, category, amount::float8 AS amount, note, created_at FROM transactions WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
         return res.json(rows);
       }
       if (!r1 && m === 'POST') {
@@ -171,12 +178,11 @@ export default async function handler(req, res) {
 
     /* --- Reimbursement --- */
     if (r0 === 'reimb') {
-      const cols = sql`id, owner, to_char(date,'YYYY-MM-DD') AS date, description, amount::float8 AS amount, proof, note, status, reason`;
       if (!r1 && m === 'GET') {
         const all = isAdmin && url.searchParams.get('all') === '1';
         const rows = all
-          ? await sql`SELECT ${cols} FROM reimbursements ORDER BY date DESC, created_at DESC`
-          : await sql`SELECT ${cols} FROM reimbursements WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
+          ? await sql`SELECT id, owner, to_char(date,'YYYY-MM-DD') AS date, description, amount::float8 AS amount, proof, note, status, reason, created_at FROM reimbursements ORDER BY date DESC, created_at DESC`
+          : await sql`SELECT id, owner, to_char(date,'YYYY-MM-DD') AS date, description, amount::float8 AS amount, proof, note, status, reason, created_at FROM reimbursements WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
         return res.json(rows);
       }
       if (!r1 && m === 'POST') {
@@ -233,8 +239,8 @@ export default async function handler(req, res) {
       const rows = [];
       for (const type of ['income', 'expense']) {
         for (const x of (Array.isArray(body[type]) ? body[type] : []).slice(0, 2000)) {
-          const amount = Number(x.amount);
-          if (!DATE.test(String(x.date)) || !x.name || !Number.isInteger(amount) || amount <= 0 || amount > MAX_AMOUNT) continue;
+          let amount; try { amount = checkAmount(x.amount); } catch { continue; }
+          if (!DATE.test(String(x.date)) || !x.name) continue;
           rows.push([type, String(x.date), str(x.name), str(x.cat, 60), amount, str(x.note, 500)]);
         }
       }
@@ -242,7 +248,7 @@ export default async function handler(req, res) {
         await sql`INSERT INTO transactions(owner,type,date,name,category,amount,note)
           SELECT ${me.username}, t, d::date, n, c, a, o
           FROM unnest(${rows.map(r => r[0])}::text[], ${rows.map(r => r[1])}::text[], ${rows.map(r => r[2])}::text[],
-                      ${rows.map(r => r[3])}::text[], ${rows.map(r => r[4])}::bigint[], ${rows.map(r => r[5])}::text[]) AS x(t,d,n,c,a,o)`;
+                      ${rows.map(r => r[3])}::text[], ${rows.map(r => r[4])}::numeric[], ${rows.map(r => r[5])}::text[]) AS x(t,d,n,c,a,o)`;
       }
       return res.json({ imported: rows.length });
     }
