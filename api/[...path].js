@@ -57,6 +57,9 @@ function init() {
       await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_adj NUMERIC(15,2) NOT NULL DEFAULT 0`;
       await sql`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS reimb_id UUID REFERENCES reimbursements(id) ON DELETE CASCADE`;
       await sql`CREATE UNIQUE INDEX IF NOT EXISTS uq_tx_reimb ON transactions(reimb_id) WHERE reimb_id IS NOT NULL`;
+      // Penyesuaian saldo GLOBAL (buku kas bersama). Nilai awal = jumlah penyesuaian per-user versi sebelumnya.
+      await sql`CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value NUMERIC(15,2) NOT NULL DEFAULT 0)`;
+      await sql`INSERT INTO settings(key,value) SELECT 'balance_adj', COALESCE(SUM(balance_adj),0) FROM users ON CONFLICT DO NOTHING`;
       // Reimbursement yang sudah Disetujui sebelum fitur ini ikut dicatat sebagai pengeluaran (sekali, idempoten)
       await sql`INSERT INTO transactions(owner,type,date,name,category,amount,note,reimb_id)
         SELECT r.owner,'expense',r.date,r.description,'Reimbursement',r.amount,left('Reimbursement disetujui' || CASE WHEN r.note <> '' THEN ' — ' || r.note ELSE '' END, 500),r.id
@@ -153,24 +156,34 @@ export default async function handler(req, res) {
       return res.json({ ok: true });
     }
 
-    /* --- Penyesuaian saldo milik sendiri (di-set admin) --- */
+    /* --- Saldo global: penyesuaian yang di-set admin --- */
     if (r0 === 'balance' && m === 'GET') {
-      const [u] = await sql`SELECT balance_adj::float8 AS adj FROM users WHERE username=${me.username}`;
-      return res.json({ adj: u ? u.adj : 0 });
+      const [b] = await sql`SELECT value::float8 AS adj FROM settings WHERE key='balance_adj'`;
+      return res.json({ adj: b ? b.adj : 0 });
+    }
+    if (r0 === 'balance' && m === 'POST') {
+      adminOnly();
+      // Set Saldo: admin menentukan saldo akhir yang diinginkan; selisih terhadap (pemasukan − pengeluaran) disimpan sebagai penyesuaian.
+      const target = Number(body.balance);
+      if (!Number.isFinite(target) || Math.abs(target) > MAX_AMOUNT || Math.abs(target * 100 - Math.round(target * 100)) > 1e-6)
+        bad('Saldo tidak valid (maksimal 2 angka desimal).');
+      const t = Math.round(target * 100) / 100;
+      const [b] = await sql`INSERT INTO settings(key,value)
+        VALUES('balance_adj', ${t}::numeric - COALESCE((SELECT SUM(CASE WHEN type='income' THEN amount ELSE -amount END) FROM transactions), 0))
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value RETURNING value::float8 AS adj`;
+      return res.json({ ok: true, balance: t, adj: b.adj });
     }
 
     /* --- Transaksi (pemasukan / pengeluaran) --- */
     if (r0 === 'transactions') {
       if (!id && !uname && m === 'GET') {
-        const all = isAdmin && url.searchParams.get('all') === '1';
-        const rows = all
-          ? await sql`SELECT id, owner, type, to_char(date,'YYYY-MM-DD') AS date, name, category, amount::float8 AS amount, note, reimb_id, created_at FROM transactions ORDER BY date DESC, created_at DESC`
-          : await sql`SELECT id, owner, type, to_char(date,'YYYY-MM-DD') AS date, name, category, amount::float8 AS amount, note, reimb_id, created_at FROM transactions WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
-        return res.json(rows);
+        // Buku kas bersama: semua user yang login melihat seluruh transaksi.
+        return res.json(await sql`SELECT id, owner, type, to_char(date,'YYYY-MM-DD') AS date, name, category, amount::float8 AS amount, note, reimb_id, created_at FROM transactions ORDER BY date DESC, created_at DESC`);
       }
       if (!id && !uname && m === 'POST') {
         const type = body.type;
         if (!['income', 'expense'].includes(type)) bad('Tipe tidak valid.');
+        if (type === 'expense' && !isAdmin) bad('Pengeluaran hanya tercatat otomatis dari reimbursement yang disetujui.', 403);
         const name = str(body.name); if (!name) bad('Nama wajib diisi.');
         const [row] = await sql`INSERT INTO transactions(owner,type,date,name,category,amount,note)
           VALUES(${me.username},${type},${checkDate(body.date)},${name},${str(body.category, 60)},${checkAmount(body.amount)},${str(body.note, 500)})
@@ -195,11 +208,7 @@ export default async function handler(req, res) {
     /* --- Reimbursement --- */
     if (r0 === 'reimb') {
       if (!id && !uname && m === 'GET') {
-        const all = isAdmin && url.searchParams.get('all') === '1';
-        const rows = all
-          ? await sql`SELECT id, owner, to_char(date,'YYYY-MM-DD') AS date, description, amount::float8 AS amount, proof, note, status, reason, created_at FROM reimbursements ORDER BY date DESC, created_at DESC`
-          : await sql`SELECT id, owner, to_char(date,'YYYY-MM-DD') AS date, description, amount::float8 AS amount, proof, note, status, reason, created_at FROM reimbursements WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
-        return res.json(rows);
+        return res.json(await sql`SELECT id, owner, to_char(date,'YYYY-MM-DD') AS date, description, amount::float8 AS amount, proof, note, status, reason, created_at FROM reimbursements ORDER BY date DESC, created_at DESC`);
       }
       if (!id && !uname && m === 'POST') {
         const desc = str(body.description); if (!desc) bad('Deskripsi wajib diisi.');
@@ -231,7 +240,7 @@ export default async function handler(req, res) {
     if (r0 === 'users') {
       adminOnly();
       if (!id && !uname && m === 'GET') {
-        return res.json(await sql`SELECT username,name,role,balance_adj::float8 AS balance_adj FROM users ORDER BY created_at`);
+        return res.json(await sql`SELECT username,name,role FROM users ORDER BY created_at`);
       }
       if (!id && !uname && m === 'POST') {
         const username = str(body.username, 30).toLowerCase();
@@ -242,18 +251,6 @@ export default async function handler(req, res) {
           await sql`INSERT INTO users(username,name,role,pass_hash) VALUES(${username},${str(body.name, 80) || username},${role},${hash})`;
         } catch (e) { if (String(e.message).includes('unique')) bad('Username sudah digunakan.', 409); throw e; }
         return res.status(201).json({ ok: true });
-      }
-      if (uname && USERNAME.test(uname) && op === 'balance' && m === 'POST') {
-        // Set Saldo: admin menentukan saldo akhir yang diinginkan; selisihnya disimpan sebagai penyesuaian.
-        const target = Number(body.balance);
-        if (!Number.isFinite(target) || Math.abs(target) > MAX_AMOUNT || Math.abs(target * 100 - Math.round(target * 100)) > 1e-6)
-          bad('Saldo tidak valid (maksimal 2 angka desimal).');
-        const t = Math.round(target * 100) / 100;
-        const rows = await sql`UPDATE users SET balance_adj = ${t}::numeric - COALESCE((
-            SELECT SUM(CASE WHEN type='income' THEN amount ELSE -amount END) FROM transactions WHERE owner=users.username), 0)
-          WHERE username=${uname} RETURNING balance_adj::float8 AS balance_adj`;
-        if (!rows.length) bad('User tidak ditemukan.', 404);
-        return res.json({ ok: true, balance: t, adj: rows[0].balance_adj });
       }
       if (uname && USERNAME.test(uname) && op === 'reset' && m === 'POST') {
         const hash = await bcrypt.hash(checkPassword(body.password), 10);
