@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Detective Bureau Cashflow</title>
-<meta name="claude:search" content="Detective Bureau Cashflow is a noir-themed personal finance tracker web app with a login screen, a user panel for recording income, expenses and reimbursement claims, and an admin panel for managing users, approving reimbursements, and viewing all transactions. It saves to a database, looks like a dark detective case file with gold accents and a CONFIDENTIAL stamp, and includes a cashflow bar chart and CSV export.">
+<meta name="claude:search" content="Detective Bureau Cashflow is a noir-themed personal finance tracker web app with a login screen, a user panel for recording income, expenses and reimbursement claims, and an admin panel for managing users, setting user balances, approving reimbursements (which become expenses), and viewing all transactions. It saves to a database, looks like a dark detective case file with gold accents and a CONFIDENTIAL stamp, and includes a cashflow bar chart and CSV export.">
 <style>
 :root{
   --bg:#141210; --panel:#1f1b16; --panel2:#262019; --paper:#2b2420;
@@ -314,7 +314,7 @@ function startPolling() {
 
 /* ---------- Riwayat gabungan (pemasukan + pengeluaran + reimbursement) ---------- */
 function mergeHistory(tx, rb) {
-  const a = tx.map(x => ({ kind: x.type === 'income' ? 'Pemasukan' : 'Pengeluaran', date: x.date, created_at: x.created_at,
+  const a = tx.filter(x => !x.reimb_id).map(x => ({ kind: x.type === 'income' ? 'Pemasukan' : 'Pengeluaran', date: x.date, created_at: x.created_at,
     owner: x.owner, name: x.name, category: x.category, amount: x.amount, status: '', note: x.note }));
   const b = rb.map(x => ({ kind: 'Reimbursement', date: x.date, created_at: x.created_at,
     owner: x.owner, name: x.description, category: '', amount: x.amount, status: x.status, note: x.note }));
@@ -322,7 +322,10 @@ function mergeHistory(tx, rb) {
 }
 const kindCls = k => k === 'Pemasukan' ? 'in' : k === 'Pengeluaran' ? 'out' : 'rb';
 const pillClass = s => s === 'Pending' ? 'pending' : s === 'Disetujui' ? 'approved' : 'rejected';
+// Filter jenis: reimbursement yang Disetujui juga dihitung sebagai Pengeluaran
+const kindMatch = (r, f) => f === 'Semua' || r.kind === f || (f === 'Pengeluaran' && r.kind === 'Reimbursement' && r.status === 'Disetujui');
 function amountCell(r) {
+  if (r.kind === 'Reimbursement' && r.status === 'Disetujui') return `<span class="money neg">−${money(r.amount)}</span>`;
   if (r.kind === 'Pemasukan') return `<span class="money">+${money(r.amount)}</span>`;
   if (r.kind === 'Pengeluaran') return `<span class="money neg">−${money(r.amount)}</span>`;
   return `<span class="money gold">${money(r.amount)}</span>`;
@@ -372,21 +375,23 @@ function importLegacy() { run(async () => {
 /* ---------- USER: DASHBOARD ---------- */
 async function renderDash() {
   const t = activeTab;
-  const [tx, rb] = await Promise.all([api('transactions'), api('reimb')]);
+  const [tx, rb, bal] = await Promise.all([api('transactions'), api('reimb'), api('balance')]);
   if (t !== activeTab) return;
   const inc = sum(tx.filter(x => x.type === 'income')), exp = sum(tx.filter(x => x.type === 'expense'));
+  const adj = Number(bal.adj || 0);
   const rbPend = rb.filter(x => x.status === 'Pending'), rbOk = rb.filter(x => x.status === 'Disetujui');
   const legacy = legacyData();
   $('content').innerHTML = `
   <div class="cards">
-    ${saldoCard('Saldo Akhir', inc - exp)}
+    ${saldoCard('Saldo Akhir', adj + inc - exp)}
+    ${adj !== 0 ? `<div class="card${adj < 0 ? ' neg' : ''}"><div class="lbl">Penyesuaian Saldo (Admin)</div><div class="val">${adj > 0 ? '+' : ''}${money(adj)}</div></div>` : ''}
     <div class="card"><div class="lbl">Total Pemasukan</div><div class="val">${money(inc)}</div></div>
     <div class="card neg"><div class="lbl">Total Pengeluaran</div><div class="val">${money(exp)}</div></div>
     <div class="card"><div class="lbl">Reimbursement Pending (${rbPend.length})</div><div class="val">${money(sum(rbPend))}</div></div>
     <div class="card"><div class="lbl">Reimbursement Disetujui (${rbOk.length})</div><div class="val">${money(sum(rbOk))}</div></div>
   </div>
   <div class="panel"><h3>🕘 Aktivitas Terbaru</h3>${historyTable(mergeHistory(tx, rb).slice(0, 8), false)}
-    <p class="mini" style="margin-top:8px">Saldo = total pemasukan − total pengeluaran. Reimbursement ditampilkan terpisah.</p></div>
+    <p class="mini" style="margin-top:8px">Saldo = penyesuaian admin + total pemasukan − total pengeluaran. Reimbursement yang disetujui otomatis masuk ke pengeluaran dan mengurangi saldo.</p></div>
   ${legacy ? `<div class="panel"><h3>📦 Data Lama Ditemukan</h3>
     <p class="mini">Ada ${legacy.income.length} pemasukan dan ${legacy.expense.length} pengeluaran tersimpan di browser ini dari versi lama (angka dipindahkan apa adanya dalam USD). Pindahkan ke database?</p>
     <button class="btnGold" onclick="importLegacy()">Pindahkan ke Database</button></div>` : ''}
@@ -421,7 +426,7 @@ async function renderTx(type) {
   <tbody>${rows.map(r => `<tr>
     <td>${r.date}</td><td>${esc(r.name)}</td><td>${esc(r.category || '-')}</td>
     <td><span class="money${isInc ? '' : ' neg'}">${isInc ? '+' : '−'}${money(r.amount)}</span></td><td>${esc(r.note || '-')}</td>
-    <td><button class="iconBtn" onclick="editTx('${r.id}')">Edit</button><button class="iconBtn danger" onclick="delTx('${r.id}')">Hapus</button></td>
+    <td>${r.reimb_id ? '<span class="mini" title="Dibuat otomatis dari reimbursement yang disetujui">🔒 Reimbursement</span>' : `<button class="iconBtn" onclick="editTx('${r.id}')">Edit</button><button class="iconBtn danger" onclick="delTx('${r.id}')">Hapus</button>`}</td>
   </tr>`).join('') || '<tr><td colspan=6 class="mini">Belum ada data.</td></tr>'}</tbody></table>
   </div>`;
   $('txForm').addEventListener('submit', e => { e.preventDefault(); run(async () => {
@@ -517,30 +522,32 @@ async function renderReimbUser() {
 /* ---------- USER: RIWAYAT ---------- */
 async function renderHistUser() {
   const t = activeTab;
-  const [tx, rb] = await Promise.all([api('transactions'), api('reimb')]);
+  const [tx, rb, bal] = await Promise.all([api('transactions'), api('reimb'), api('balance')]);
   if (t !== activeTab) return;
   const inc = sum(tx.filter(x => x.type === 'income')), exp = sum(tx.filter(x => x.type === 'expense'));
   $('content').innerHTML = `
-  <div class="cards">${saldoCard('Saldo Akhir', inc - exp)}</div>
+  <div class="cards">${saldoCard('Saldo Akhir', Number(bal.adj || 0) + inc - exp)}</div>
   <div class="panel"><h3>🗂 Seluruh Riwayat Saya</h3>${historyTable(mergeHistory(tx, rb), false)}</div>`;
 }
 
 /* ---------- ADMIN: DASHBOARD + CHART ---------- */
 async function renderAdminDash() {
   const t = activeTab;
-  const [tx, rb] = await Promise.all([api('transactions?all=1'), api('reimb?all=1')]);
+  const [tx, rb, users] = await Promise.all([api('transactions?all=1'), api('reimb?all=1'), api('users')]);
   if (t !== activeTab) return;
   const inc = sum(tx.filter(x => x.type === 'income')), exp = sum(tx.filter(x => x.type === 'expense'));
+  const adjAll = users.reduce((a, u) => a + Number(u.balance_adj || 0), 0);
   const rbPend = rb.filter(x => x.status === 'Pending'), rbOk = rb.filter(x => x.status === 'Disetujui');
   const months = {};
   tx.forEach(x => { const m = x.date.slice(0, 7); months[m] = months[m] || { income: 0, expense: 0 }; months[m][x.type] += Number(x.amount); });
   const keys = Object.keys(months).sort().slice(-6);
   const maxVal = Math.max(1, ...keys.map(k => Math.max(months[k].income, months[k].expense)));
   const perUser = {};
-  tx.forEach(x => { const u = perUser[x.owner] = perUser[x.owner] || { income: 0, expense: 0 }; u[x.type] += Number(x.amount); });
+  users.forEach(u => { perUser[u.username] = { income: 0, expense: 0, adj: Number(u.balance_adj || 0) }; });
+  tx.forEach(x => { const u = perUser[x.owner]; if (u) u[x.type] += Number(x.amount); });
   $('content').innerHTML = `
   <div class="cards">
-    ${saldoCard('Saldo Global (Semua User)', inc - exp)}
+    ${saldoCard('Saldo Global (Semua User)', adjAll + inc - exp)}
     <div class="card"><div class="lbl">Total Pemasukan</div><div class="val">${money(inc)}</div></div>
     <div class="card neg"><div class="lbl">Total Pengeluaran</div><div class="val">${money(exp)}</div></div>
     <div class="card"><div class="lbl">Reimbursement Pending (${rbPend.length})</div><div class="val">${money(sum(rbPend))}</div></div>
@@ -555,9 +562,12 @@ async function renderAdminDash() {
   <p class="mini" style="margin-top:8px"><span style="color:var(--gold)">■</span> Pemasukan &nbsp; <span style="color:#b05a5a">■</span> Pengeluaran</p>
   </div>
   <div class="panel"><h3>👥 Saldo per User</h3>
-  <table><thead><tr><th>User</th><th>Pemasukan</th><th>Pengeluaran</th><th>Saldo</th></tr></thead>
-  <tbody>${Object.entries(perUser).map(([u, v]) => `<tr><td>${esc(u)}</td><td><span class="money">${money(v.income)}</span></td><td><span class="money neg">${money(v.expense)}</span></td>
-    <td><span class="money${v.income - v.expense < 0 ? ' neg' : ''}">${money(v.income - v.expense)}</span></td></tr>`).join('') || '<tr><td colspan=4 class="mini">Belum ada data.</td></tr>'}</tbody></table></div>
+  <table><thead><tr><th>User</th><th>Penyesuaian</th><th>Pemasukan</th><th>Pengeluaran</th><th>Saldo</th><th>Aksi</th></tr></thead>
+  <tbody>${Object.entries(perUser).map(([u, v]) => { const sd = v.adj + v.income - v.expense; return `<tr><td>${esc(u)}</td>
+    <td><span class="money${v.adj < 0 ? ' neg' : ''}">${money(v.adj)}</span></td><td><span class="money">${money(v.income)}</span></td><td><span class="money neg">${money(v.expense)}</span></td>
+    <td><span class="money${sd < 0 ? ' neg' : ''}">${money(sd)}</span></td>
+    <td><button class="iconBtn" onclick="setSaldo('${esc(u)}')">Set Saldo</button></td></tr>`; }).join('') || '<tr><td colspan=6 class="mini">Belum ada data.</td></tr>'}</tbody></table>
+  <p class="mini" style="margin-top:8px">Saldo = penyesuaian + pemasukan − pengeluaran (termasuk reimbursement disetujui). “Set Saldo” menentukan saldo akhir user; selisihnya disimpan sebagai penyesuaian.</p></div>
   <div class="panel"><h3>🕘 Aktivitas Terbaru</h3>${historyTable(mergeHistory(tx, rb).slice(0, 10), true)}</div>
   ${passwordPanel()}`;
   bindPasswordPanel();
@@ -580,7 +590,8 @@ async function renderUsers() {
   <div class="panel"><h3>🗂 Daftar User</h3>
   <table><thead><tr><th>Nama</th><th>Username</th><th>Role</th><th>Aksi</th></tr></thead>
   <tbody>${users.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.username)}</td><td>${u.role}</td>
-  <td><button class="iconBtn" onclick="resetPass('${esc(u.username)}')">Reset Pass</button>
+  <td><button class="iconBtn" onclick="setSaldo('${esc(u.username)}')">Set Saldo</button>
+  <button class="iconBtn" onclick="resetPass('${esc(u.username)}')">Reset Pass</button>
   <button class="iconBtn danger" onclick="delUser('${esc(u.username)}')">Hapus</button></td></tr>`).join('')}</tbody></table>
   </div>`;
   $('uForm').addEventListener('submit', e => { e.preventDefault(); run(async () => {
@@ -596,6 +607,24 @@ async function delUser(u) {
   if (!ok) return;
   await run(async () => { await api('users?u=' + encodeURIComponent(u), 'DELETE'); toast('✔ User dihapus'); });
   reload();
+}
+async function setSaldo(u) {
+  await run(async () => {
+    const [tx, users] = await Promise.all([api('transactions?all=1'), api('users')]);
+    const usr = users.find(x => x.username === u); if (!usr) return;
+    const mine = tx.filter(x => x.owner === u);
+    const current = Number(usr.balance_adj || 0) + sum(mine.filter(x => x.type === 'income')) - sum(mine.filter(x => x.type === 'expense'));
+    const v = await formBox({
+      title: 'Set Saldo', okText: 'Simpan Saldo',
+      intro: `Saldo akhir <b>${esc(u)}</b> saat ini: <span class="money${current < 0 ? ' neg' : ''}">${money(current)}</span>.<br><span class="mini">Masukkan saldo akhir yang diinginkan (boleh negatif). Riwayat transaksi tidak diubah; selisihnya dicatat sebagai penyesuaian.</span>`,
+      fields: [{ id: 'balance', label: 'Saldo Akhir Baru (USD) *', type: 'number', value: current.toFixed(2), attrs: 'required step="0.01"' }]
+    });
+    if (!v) return;
+    const target = toNum(v.balance);
+    if (!Number.isFinite(target)) throw new Error('Saldo tidak valid.');
+    await api('users?u=' + encodeURIComponent(u) + '&op=balance', 'POST', { balance: target });
+    toast('✔ Saldo ' + u + ' diset ke ' + money(target)); reload();
+  });
 }
 async function resetPass(u) {
   const v = await formBox({
@@ -634,7 +663,7 @@ async function decide(id, action) {
     if (!v) return;
     reason = v.reason;
   } else {
-    const ok = await confirmBox({ title: 'Setujui Reimbursement?', message: 'Pengajuan ini akan ditandai <b>Disetujui</b>.', okText: 'Setujui', danger: false });
+    const ok = await confirmBox({ title: 'Setujui Reimbursement?', message: 'Pengajuan ini akan ditandai <b>Disetujui</b>, dicatat sebagai <b>pengeluaran</b>, dan <b>mengurangi saldo akhir</b> user.', okText: 'Setujui', danger: false });
     if (!ok) return;
   }
   await run(async () => { await api('reimb?id=' + id + '&op=decision', 'POST', { action, reason }); toast('✔ Tersimpan'); });
@@ -650,7 +679,7 @@ async function renderHistAdmin() {
   if (t !== activeTab) return;
   histCache = mergeHistory(tx, rb);
   const kinds = ['Semua', 'Pemasukan', 'Pengeluaran', 'Reimbursement'];
-  const rows = histCache.filter(r => histFilter === 'Semua' || r.kind === histFilter);
+  const rows = histCache.filter(r => kindMatch(r, histFilter));
   $('content').innerHTML = `
   <div class="filterBar">${kinds.map(k => `<button class="${k === histFilter ? 'active' : ''}" onclick="histFilter='${k}';reload()">${k}</button>`).join('')}</div>
   <div class="panel">
@@ -663,7 +692,7 @@ function csvCell(v) {
   return '"' + s.replace(/"/g, '""') + '"';
 }
 function exportCSV() {
-  const rows = histCache.filter(r => histFilter === 'Semua' || r.kind === histFilter);
+  const rows = histCache.filter(r => kindMatch(r, histFilter));
   let csv = 'User,Jenis,Tanggal,Keterangan,Kategori,Jumlah (USD),Status,Catatan\n';
   rows.forEach(r => {
     csv += [r.owner, r.kind, r.date, r.name, r.category, Number(r.amount).toFixed(2), r.status, r.note].map(csvCell).join(',') + '\n';
