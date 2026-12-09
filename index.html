@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Detective Bureau Cashflow</title>
+<meta name="claude:search" content="Detective Bureau Cashflow is a noir-themed personal finance tracker web app with a login screen, a user panel for recording income, expenses and reimbursement claims, and an admin panel for managing users, approving reimbursements, and viewing all transactions. It saves to a database, looks like a dark detective case file with gold accents and a CONFIDENTIAL stamp, and includes a cashflow bar chart and CSV export.">
+<style>
+:root{
+  --bg:#141210; --panel:#1f1b16; --panel2:#262019; --paper:#2b2420;
+  --gold:#d4af37; --goldDim:#8a752c; --brown:#4a3826; --text:#e8dcc0;
+  --muted:#a9977a; --danger:#8b2e2e; --ok:#3a6b3a; --warn:#8a6d1f;
+  color-scheme: dark;
+}
+*{box-sizing:border-box;}
+body{margin:0;background:
+  radial-gradient(ellipse at top, #1d1915 0%, #0f0d0b 70%);
+  color:var(--text);font-family:'Courier New',monospace;min-height:100vh;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);}
+h1,h2,h3{font-family:Georgia,serif;letter-spacing:1px;}
+.hidden{display:none !important;}
+.stamp{position:absolute;top:10px;right:10px;border:2px solid var(--danger);
+  color:var(--danger);padding:4px 10px;transform:rotate(8deg);font-weight:bold;
+  font-size:11px;opacity:.75;letter-spacing:2px;border-radius:4px;}
+/* LOGIN */
+#loginScreen{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;position:relative;}
+.loginBox{background:var(--panel);border:1px solid var(--goldDim);border-radius:10px;
+  padding:36px 30px;max-width:380px;width:100%;box-shadow:0 0 40px rgba(0,0,0,.6);position:relative;}
+.loginBox h1{color:var(--gold);text-align:center;font-size:1.5em;margin:0 0 4px;}
+.loginBox .sub{text-align:center;color:var(--muted);font-size:.8em;margin-bottom:22px;}
+label{display:block;font-size:.8em;color:var(--muted);margin:10px 0 4px;}
+input,select,textarea{width:100%;padding:9px 10px;background:#15120f;border:1px solid var(--brown);
+  color:var(--text);border-radius:5px;font-family:inherit;font-size:.9em;}
+input:focus,select:focus,textarea:focus{outline:1px solid var(--gold);}
+button{cursor:pointer;font-family:inherit;}
+.btnGold{background:var(--gold);color:#1a1410;border:none;padding:10px;border-radius:5px;
+  font-weight:bold;width:100%;margin-top:16px;letter-spacing:1px;}
+.btnGold:hover{background:#e6c454;}
+.err{color:#e07a7a;font-size:.8em;margin-top:10px;text-align:center;}
+.hint{font-size:.7em;color:var(--muted);text-align:center;margin-top:14px;line-height:1.5;}
+.linkBtn{background:none;border:none;color:var(--gold);text-decoration:underline;font-size:.75em;display:block;margin:12px auto 0;}
+/* APP SHELL */
+#app{display:flex;min-height:100vh;}
+nav{width:210px;background:var(--panel);border-right:1px solid var(--brown);padding:18px 0;flex-shrink:0;}
+nav .logo{padding:0 16px 16px;border-bottom:1px solid var(--brown);margin-bottom:10px;}
+nav .logo b{color:var(--gold);font-size:1.05em;}
+nav .logo div{font-size:.7em;color:var(--muted);margin-top:3px;}
+nav button.tab{display:block;width:100%;text-align:left;background:none;border:none;color:var(--text);
+  padding:12px 16px;font-size:.85em;border-left:3px solid transparent;}
+nav button.tab:hover{background:var(--panel2);}
+nav button.tab.active{border-left-color:var(--gold);background:var(--panel2);color:var(--gold);}
+nav .logout{position:sticky;top:0;margin-top:30px;color:#e07a7a;}
+main{flex:1;padding:24px;max-width:1100px;overflow-x:auto;}
+.topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;flex-wrap:wrap;gap:8px;}
+.topbar h2{margin:0;color:var(--gold);}
+.who{font-size:.75em;color:var(--muted);}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:22px;}
+.card{background:var(--panel);border:1px solid var(--brown);border-radius:8px;padding:14px;position:relative;}
+.card .lbl{font-size:.72em;color:var(--muted);text-transform:uppercase;}
+.card .val{font-size:1.3em;color:var(--gold);margin-top:6px;font-weight:bold;}
+.card.neg .val{color:#e07a7a;}
+.panel{background:var(--panel);border:1px solid var(--brown);border-radius:8px;padding:18px;margin-bottom:18px;}
+.formGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;}
+table{width:100%;border-collapse:collapse;margin-top:14px;font-size:.85em;}
+th,td{padding:8px 6px;border-bottom:1px solid var(--brown);text-align:left;}
+th{color:var(--gold);font-size:.75em;text-transform:uppercase;}
+tr:hover{background:var(--panel2);}
+.pill{padding:2px 8px;border-radius:10px;font-size:.72em;font-weight:bold;}
+.pill.pending{background:var(--warn);color:#1a1410;}
+.pill.approved{background:var(--ok);color:#eaffea;}
+.pill.rejected{background:var(--danger);color:#ffeaea;}
+.iconBtn{background:none;border:1px solid var(--brown);color:var(--text);padding:4px 8px;
+  border-radius:4px;font-size:.75em;margin-right:4px;}
+.iconBtn:hover{border-color:var(--gold);color:var(--gold);}
+.iconBtn.danger:hover{border-color:var(--danger);color:#e07a7a;}
+.filterBar{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;}
+.filterBar button{background:var(--panel2);border:1px solid var(--brown);color:var(--muted);padding:6px 12px;border-radius:5px;font-size:.78em;}
+.filterBar button.active{border-color:var(--gold);color:var(--gold);}
+#toastBox{position:fixed;bottom:16px;right:16px;z-index:999;display:flex;flex-direction:column;gap:8px;}
+.toast{background:var(--panel);border:1px solid var(--gold);color:var(--text);padding:10px 16px;
+  border-radius:6px;font-size:.82em;box-shadow:0 4px 14px rgba(0,0,0,.5);animation:fadein .2s;}
+.toast.error{border-color:var(--danger);}
+@keyframes fadein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+.chartWrap{display:flex;align-items:flex-end;gap:14px;height:160px;border-bottom:1px solid var(--brown);padding:10px 4px 0;overflow-x:auto;}
+.bar{width:26px;background:linear-gradient(var(--gold),var(--goldDim));border-radius:3px 3px 0 0;position:relative;flex-shrink:0;}
+.bar.exp{background:linear-gradient(#b05a5a,#6b2e2e);}
+.barLbl{font-size:.6em;color:var(--muted);text-align:center;margin-top:4px;white-space:nowrap;}
+.barGroup{display:flex;flex-direction:column;align-items:center;}
+.barPair{display:flex;gap:3px;align-items:flex-end;height:140px;}
+.mini{font-size:.7em;color:var(--muted);}
+.proof{max-width:70px;max-height:50px;border-radius:4px;border:1px solid var(--brown);}
+.topbar button.menuToggle{display:none;}
+@media (max-width:760px){
+  #app{flex-direction:column;}
+  nav{width:100%;display:flex;align-items:center;padding:10px;border-right:none;border-bottom:1px solid var(--brown);flex-wrap:wrap;}
+  nav .logo{border-bottom:none;padding:0 10px 0 0;margin:0;}
+  nav button.tab{width:auto;border-left:none;border-bottom:3px solid transparent;padding:8px 10px;}
+  nav button.tab.active{border-bottom-color:var(--gold);}
+  nav .logout{margin-top:0;margin-left:auto;}
+  main{padding:14px;}
+}
+</style>
+</head>
+<body>
+
+<div id="loginScreen">
+  <span class="stamp">CONFIDENTIAL</span>
+  <div class="loginBox">
+    <h1>🕵 DETECTIVE BUREAU<br>CASHFLOW</h1>
+    <div class="sub">— Case File: Personal Ledger —</div>
+    <form id="loginForm">
+      <label>Username</label>
+      <input id="loginUser" autocomplete="username" required>
+      <label>Password</label>
+      <input id="loginPass" type="password" autocomplete="current-password" required>
+      <button class="btnGold" type="submit">MASUK / INVESTIGATE</button>
+      <div class="err hidden" id="loginErr"></div>
+    </form>
+    <button class="linkBtn" onclick="forgotPass()">Lupa Password?</button>
+    
+  </div>
+</div>
+
+<div id="app" class="hidden">
+  <nav>
+    <div class="logo"><b>🕵 DB CASHFLOW</b><div id="roleLabel"></div></div>
+    <div id="navTabs"></div>
+    <button class="tab logout" onclick="logout()">⎋ Logout</button>
+  </nav>
+  <main>
+    <div class="topbar">
+      <h2 id="pageTitle">Dashboard</h2>
+      <div class="who">Login sebagai: <b id="whoAmI"></b></div>
+    </div>
+    <div id="content"></div>
+  </main>
+</div>
+
+<div id="toastBox"></div>
+
+<script>
+/* ---------- Helpers ---------- */
+const $ = id => document.getElementById(id);
+function toast(msg, isErr) {
+  const t = document.createElement('div');
+  t.className = 'toast' + (isErr ? ' error' : '');
+  t.textContent = msg;
+  $('toastBox').appendChild(t);
+  setTimeout(() => t.remove(), 2600);
+}
+const rupiah = n => 'Rp ' + Number(n || 0).toLocaleString('id-ID');
+const esc = s => String(s ?? '').replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c]));
+const today = () => new Date().toLocaleDateString('sv-SE');
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api/' + path, {
+    method, credentials: 'same-origin',
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined
+  });
+  let data = {};
+  try { data = await r.json(); } catch {}
+  if (!r.ok) {
+    if (r.status === 401 && path !== 'login') showLogin();
+    throw new Error(data.error || 'Terjadi kesalahan (' + r.status + ')');
+  }
+  return data;
+}
+// jalankan aksi; tampilkan error sebagai toast
+async function run(fn) { try { return await fn(); } catch (e) { toast(e.message, true); } }
+
+/* ---------- Session ---------- */
+let session = null;
+
+function showLogin() {
+  session = null;
+  $('app').classList.add('hidden');
+  $('loginScreen').classList.remove('hidden');
+}
+
+$('loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const err = $('loginErr');
+  try {
+    session = await api('login', 'POST', { username: $('loginUser').value.trim(), password: $('loginPass').value });
+    err.classList.add('hidden');
+    $('loginPass').value = '';
+    enterApp();
+  } catch (ex) {
+    err.textContent = ex.message; err.classList.remove('hidden');
+  }
+});
+function forgotPass() { toast('Hubungi Admin Biro untuk reset password.', true); }
+async function logout() { try { await api('logout', 'POST'); } catch {} location.reload(); }
+
+function enterApp() {
+  $('loginScreen').classList.add('hidden');
+  $('app').classList.remove('hidden');
+  $('whoAmI').textContent = session.name + ' (' + session.role + ')';
+  $('roleLabel').textContent = session.role === 'admin' ? 'Admin Panel' : 'User Panel';
+  buildNav();
+}
+(async () => { try { session = await api('me'); enterApp(); } catch {} })();
+
+/* ---------- NAV ---------- */
+const userTabs = [['dash', 'Dashboard'], ['income', 'Pemasukan'], ['expense', 'Pengeluaran'], ['reimb', 'Reimbursement']];
+const adminTabs = [['adash', 'Dashboard Global'], ['ausers', 'Kelola User'], ['areimb', 'Kelola Reimbursement'], ['ahist', 'Riwayat Transaksi']];
+let activeTab = null;
+function buildNav() {
+  const tabs = session.role === 'admin' ? adminTabs : userTabs;
+  const nav = $('navTabs'); nav.innerHTML = '';
+  tabs.forEach(([id, label]) => {
+    const b = document.createElement('button');
+    b.className = 'tab'; b.textContent = label; b.onclick = () => show(id, label);
+    b.dataset.id = id; nav.appendChild(b);
+  });
+  show(tabs[0][0], tabs[0][1]);
+}
+function show(id, label) {
+  activeTab = id;
+  $('pageTitle').textContent = label;
+  document.querySelectorAll('.tab[data-id]').forEach(b => b.classList.toggle('active', b.dataset.id === id));
+  const map = { dash: renderDash, income: () => renderTx('income'), expense: () => renderTx('expense'), reimb: renderReimbUser,
+    adash: renderAdminDash, ausers: renderUsers, areimb: renderAdminReimb, ahist: renderHist };
+  $('content').innerHTML = '<p class="mini">Memuat data…</p>';
+  run(map[id]);
+}
+const reload = () => show(activeTab, $('pageTitle').textContent);
+const sum = arr => arr.reduce((s, x) => s + Number(x.amount), 0);
+
+/* ---------- Ganti password + impor data lama ---------- */
+function passwordPanel() {
+  return `<div class="panel"><h3>🔑 Ganti Password</h3>
+  <form id="pwForm" class="formGrid">
+    <div><label>Password Lama</label><input type="password" id="pwOld" autocomplete="current-password" required></div>
+    <div><label>Password Baru (min. 8)</label><input type="password" id="pwNew" autocomplete="new-password" minlength="8" required></div>
+    <div style="grid-column:1/-1"><button class="btnGold" type="submit">Ubah Password</button></div>
+  </form></div>`;
+}
+function bindPasswordPanel() {
+  $('pwForm').addEventListener('submit', e => { e.preventDefault(); run(async () => {
+    await api('me/password', 'POST', { oldPassword: $('pwOld').value, newPassword: $('pwNew').value });
+    $('pwForm').reset(); toast('✔ Password diubah');
+  }); });
+}
+function legacyData() {
+  try {
+    const old = JSON.parse(localStorage.getItem('dbc_db_v1') || 'null');
+    if (!old || localStorage.getItem('dbc_imported_' + session.username)) return null;
+    const mine = k => (old[k] || []).filter(x => x.owner === session.username);
+    const income = mine('income'), expense = mine('expense');
+    return income.length + expense.length ? { income, expense } : null;
+  } catch { return null; }
+}
+
+/* ---------- USER: DASHBOARD ---------- */
+async function renderDash() {
+  const [tx, rb] = await Promise.all([api('transactions'), api('reimb')]);
+  const inc = sum(tx.filter(x => x.type === 'income')), exp = sum(tx.filter(x => x.type === 'expense'));
+  const pend = rb.filter(x => x.status === 'Pending').length;
+  const legacy = legacyData();
+  $('content').innerHTML = `
+  <div class="cards">
+    <div class="card"><div class="lbl">Total Pemasukan</div><div class="val">${rupiah(inc)}</div></div>
+    <div class="card neg"><div class="lbl">Total Pengeluaran</div><div class="val">${rupiah(exp)}</div></div>
+    <div class="card"><div class="lbl">Saldo Akhir</div><div class="val">${rupiah(inc - exp)}</div></div>
+    <div class="card"><div class="lbl">Reimbursement Pending</div><div class="val">${pend}</div></div>
+  </div>
+  <div class="panel"><h3>📁 Catatan Kasus</h3><p class="mini">Gunakan menu di samping untuk mencatat pemasukan, pengeluaran, atau mengajukan reimbursement. Semua data tersimpan di database.</p></div>
+  ${legacy ? `<div class="panel"><h3>📦 Data Lama Ditemukan</h3>
+    <p class="mini">Ada ${legacy.income.length} pemasukan dan ${legacy.expense.length} pengeluaran tersimpan di browser ini dari versi lama. Pindahkan ke database?</p>
+    <button class="btnGold" onclick="importLegacy()">Pindahkan ke Database</button></div>` : ''}
+  ${passwordPanel()}`;
+  bindPasswordPanel();
+}
+function importLegacy() { run(async () => {
+  const l = legacyData(); if (!l) return;
+  const r = await api('import', 'POST', l);
+  localStorage.setItem('dbc_imported_' + session.username, '1');
+  toast('✔ ' + r.imported + ' catatan dipindahkan'); reload();
+}); }
+
+/* ---------- USER: INCOME / EXPENSE ---------- */
+let txCache = [];
+async function renderTx(type) {
+  const isInc = type === 'income';
+  const fieldLbl = isInc ? 'Sumber Pemasukan' : 'Keperluan';
+  txCache = (await api('transactions')).filter(x => x.type === type);
+  const total = sum(txCache);
+  $('content').innerHTML = `
+  <div class="cards"><div class="card"><div class="lbl">Total ${isInc ? 'Pemasukan' : 'Pengeluaran'}</div><div class="val">${rupiah(total)}</div></div></div>
+  <div class="panel">
+    <h3>${isInc ? '➕ Tambah Pemasukan' : '➖ Tambah Pengeluaran'}</h3>
+    <form id="txForm" class="formGrid">
+      <div><label>Tanggal *</label><input type="date" id="tDate" value="${today()}" required></div>
+      <div><label>${fieldLbl} *</label><input id="tName" maxlength="200" required></div>
+      <div><label>Jumlah (Rp) *</label><input type="number" min="1" step="1" id="tAmount" required></div>
+      <div><label>Kategori</label><input id="tCat" maxlength="60" placeholder="misal: Gaji, Makan"></div>
+      <div style="grid-column:1/-1"><label>Catatan</label><input id="tNote" maxlength="500"></div>
+      <div style="grid-column:1/-1"><button class="btnGold" type="submit">Simpan Catatan</button></div>
+    </form>
+  </div>
+  <div class="panel"><h3>🗂 Riwayat</h3>
+  <table><thead><tr><th>Tanggal</th><th>${fieldLbl}</th><th>Kategori</th><th>Jumlah</th><th>Catatan</th><th>Aksi</th></tr></thead>
+  <tbody>${txCache.map(r => `<tr>
+    <td>${r.date}</td><td>${esc(r.name)}</td><td>${esc(r.category || '-')}</td><td>${rupiah(r.amount)}</td><td>${esc(r.note || '-')}</td>
+    <td><button class="iconBtn" onclick="editTx('${r.id}')">Edit</button><button class="iconBtn danger" onclick="delTx('${r.id}')">Hapus</button></td>
+  </tr>`).join('') || '<tr><td colspan=6 class="mini">Belum ada data.</td></tr>'}</tbody></table>
+  </div>`;
+  $('txForm').addEventListener('submit', e => { e.preventDefault(); run(async () => {
+    await api('transactions', 'POST', { type, date: $('tDate').value, name: $('tName').value,
+      amount: Number($('tAmount').value), category: $('tCat').value, note: $('tNote').value });
+    toast('✔ Tersimpan'); reload();
+  }); });
+}
+function delTx(id) { if (!confirm('Hapus catatan ini?')) return; run(async () => { await api('transactions/' + id, 'DELETE'); toast('Dihapus'); reload(); }); }
+function editTx(id) {
+  const r = txCache.find(x => x.id === id); if (!r) return;
+  const amt = prompt('Ubah jumlah (Rp):', r.amount); if (amt === null) return;
+  const name = prompt('Ubah ' + (r.type === 'income' ? 'sumber' : 'keperluan') + ':', r.name); if (name === null) return;
+  run(async () => {
+    await api('transactions/' + id, 'PUT', { date: r.date, name, category: r.category, amount: Number(amt), note: r.note });
+    toast('✔ Diperbarui'); reload();
+  });
+}
+
+/* ---------- USER: REIMBURSEMENT ---------- */
+const pillClass = s => s === 'Pending' ? 'pending' : s === 'Disetujui' ? 'approved' : 'rejected';
+// perkecil foto bukti agar ringan disimpan
+function shrinkImage(file, max = 900) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onerror = () => reject(new Error('Gagal membaca file.'));
+    fr.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('File bukan gambar yang valid.'));
+      img.onload = () => {
+        const k = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.7));
+      };
+      img.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+async function renderReimbUser() {
+  const rows = await api('reimb');
+  $('content').innerHTML = `
+  <div class="panel"><h3>📎 Ajukan Reimbursement</h3>
+  <form id="rForm" class="formGrid">
+    <div><label>Tanggal *</label><input type="date" id="rDate" value="${today()}" required></div>
+    <div><label>Jumlah (Rp) *</label><input type="number" min="1" step="1" id="rAmount" required></div>
+    <div style="grid-column:1/-1"><label>Deskripsi Pengeluaran *</label><input id="rDesc" maxlength="200" required></div>
+    <div><label>Upload Bukti (foto/struk)</label><input type="file" id="rFile" accept="image/*"></div>
+    <div><label>Catatan Tambahan</label><input id="rNote" maxlength="500"></div>
+    <div style="grid-column:1/-1"><button class="btnGold" type="submit">Ajukan</button></div>
+  </form></div>
+  <div class="panel"><h3>🗂 Riwayat Pengajuan</h3>
+  <table><thead><tr><th>Tanggal</th><th>Deskripsi</th><th>Jumlah</th><th>Bukti</th><th>Status</th><th>Alasan</th></tr></thead>
+  <tbody>${rows.map(r => `<tr>
+    <td>${r.date}</td><td>${esc(r.description)}</td><td>${rupiah(r.amount)}</td>
+    <td>${r.proof ? `<img class="proof" src="${esc(r.proof)}">` : '-'}</td>
+    <td><span class="pill ${pillClass(r.status)}">${r.status}</span></td>
+    <td class="mini">${esc(r.reason || '-')}</td>
+  </tr>`).join('') || '<tr><td colspan=6 class="mini">Belum ada pengajuan.</td></tr>'}</tbody></table>
+  </div>`;
+  $('rForm').addEventListener('submit', e => { e.preventDefault(); run(async () => {
+    const file = $('rFile').files[0];
+    const proof = file ? await shrinkImage(file) : '';
+    await api('reimb', 'POST', { date: $('rDate').value, amount: Number($('rAmount').value),
+      description: $('rDesc').value, proof, note: $('rNote').value });
+    toast('✔ Pengajuan terkirim'); reload();
+  }); });
+}
+
+/* ---------- ADMIN: DASHBOARD + CHART ---------- */
+async function renderAdminDash() {
+  const [tx, rb] = await Promise.all([api('transactions?all=1'), api('reimb?all=1')]);
+  const inc = sum(tx.filter(x => x.type === 'income')), exp = sum(tx.filter(x => x.type === 'expense'));
+  const pend = rb.filter(x => x.status === 'Pending').length;
+  const months = {};
+  tx.forEach(x => { const m = x.date.slice(0, 7); months[m] = months[m] || { income: 0, expense: 0 }; months[m][x.type] += Number(x.amount); });
+  const keys = Object.keys(months).sort().slice(-6);
+  const maxVal = Math.max(1, ...keys.map(k => Math.max(months[k].income, months[k].expense)));
+  $('content').innerHTML = `
+  <div class="cards">
+    <div class="card"><div class="lbl">Total Pemasukan (Semua User)</div><div class="val">${rupiah(inc)}</div></div>
+    <div class="card neg"><div class="lbl">Total Pengeluaran (Semua User)</div><div class="val">${rupiah(exp)}</div></div>
+    <div class="card"><div class="lbl">Saldo Global</div><div class="val">${rupiah(inc - exp)}</div></div>
+    <div class="card"><div class="lbl">Reimbursement Pending</div><div class="val">${pend}</div></div>
+  </div>
+  <div class="panel"><h3>📊 Grafik Cashflow (6 bulan terakhir)</h3>
+  <div class="chartWrap">${keys.length ? keys.map(k => `
+    <div class="barGroup"><div class="barPair">
+      <div class="bar" style="height:${months[k].income / maxVal * 130 + 5}px" title="Masuk: ${rupiah(months[k].income)}"></div>
+      <div class="bar exp" style="height:${months[k].expense / maxVal * 130 + 5}px" title="Keluar: ${rupiah(months[k].expense)}"></div>
+    </div><div class="barLbl">${k}</div></div>`).join('') : '<p class="mini">Belum ada data transaksi.</p>'}</div>
+  <p class="mini" style="margin-top:8px"><span style="color:var(--gold)">■</span> Pemasukan &nbsp; <span style="color:#b05a5a">■</span> Pengeluaran</p>
+  </div>
+  ${passwordPanel()}`;
+  bindPasswordPanel();
+}
+
+/* ---------- ADMIN: USERS ---------- */
+async function renderUsers() {
+  const users = await api('users');
+  $('content').innerHTML = `
+  <div class="panel"><h3>➕ Tambah User</h3>
+  <form id="uForm" class="formGrid">
+    <div><label>Nama</label><input id="uName" maxlength="80" required></div>
+    <div><label>Username *</label><input id="uUser" maxlength="30" required></div>
+    <div><label>Password * (min. 8)</label><input id="uPass" type="password" minlength="8" autocomplete="new-password" required></div>
+    <div><label>Role</label><select id="uRole"><option value="user">User</option><option value="admin">Admin</option></select></div>
+    <div style="grid-column:1/-1"><button class="btnGold" type="submit">Tambah Akun</button></div>
+  </form></div>
+  <div class="panel"><h3>🗂 Daftar User</h3>
+  <table><thead><tr><th>Nama</th><th>Username</th><th>Role</th><th>Aksi</th></tr></thead>
+  <tbody>${users.map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.username)}</td><td>${u.role}</td>
+  <td><button class="iconBtn" onclick="resetPass('${esc(u.username)}')">Reset Pass</button>
+  <button class="iconBtn danger" onclick="delUser('${esc(u.username)}')">Hapus</button></td></tr>`).join('')}</tbody></table>
+  </div>`;
+  $('uForm').addEventListener('submit', e => { e.preventDefault(); run(async () => {
+    await api('users', 'POST', { name: $('uName').value, username: $('uUser').value, password: $('uPass').value, role: $('uRole').value });
+    toast('✔ Akun ditambahkan'); reload();
+  }); });
+}
+function delUser(u) {
+  if (!confirm('Hapus user ' + u + '? Seluruh data miliknya ikut terhapus.')) return;
+  run(async () => { await api('users/' + encodeURIComponent(u), 'DELETE'); toast('User dihapus'); reload(); });
+}
+function resetPass(u) {
+  const np = prompt('Password baru untuk ' + u + ' (min. 8 karakter):'); if (!np) return;
+  run(async () => { await api('users/' + encodeURIComponent(u) + '/reset', 'POST', { password: np }); toast('✔ Password direset'); });
+}
+
+/* ---------- ADMIN: REIMBURSEMENT MANAGEMENT ---------- */
+let reimbFilter = 'All';
+async function renderAdminReimb() {
+  const all = await api('reimb?all=1');
+  const statuses = ['All', 'Pending', 'Disetujui', 'Ditolak'];
+  const rows = all.filter(r => reimbFilter === 'All' || r.status === reimbFilter);
+  $('content').innerHTML = `
+  <div class="filterBar">${statuses.map(s => `<button class="${s === reimbFilter ? 'active' : ''}" onclick="reimbFilter='${s}';reload()">${s}</button>`).join('')}</div>
+  <div class="panel"><table><thead><tr><th>User</th><th>Tanggal</th><th>Deskripsi</th><th>Jumlah</th><th>Bukti</th><th>Status</th><th>Aksi</th></tr></thead>
+  <tbody>${rows.map(r => `<tr>
+    <td>${esc(r.owner)}</td><td>${r.date}</td><td>${esc(r.description)}</td><td>${rupiah(r.amount)}</td>
+    <td>${r.proof ? `<img class="proof" src="${esc(r.proof)}">` : '-'}</td>
+    <td><span class="pill ${pillClass(r.status)}">${r.status}</span>${r.reason ? `<div class="mini">${esc(r.reason)}</div>` : ''}</td>
+    <td>${r.status === 'Pending' ? `<button class="iconBtn" onclick="decide('${r.id}','approve')">Approve</button><button class="iconBtn danger" onclick="decide('${r.id}','reject')">Reject</button>` : '-'}</td>
+  </tr>`).join('') || '<tr><td colspan=7 class="mini">Tidak ada data.</td></tr>'}</tbody></table></div>`;
+}
+function decide(id, action) {
+  let reason = '';
+  if (action === 'reject') { reason = prompt('Alasan penolakan:'); if (reason === null) return; }
+  run(async () => { await api('reimb/' + id + '/decision', 'POST', { action, reason }); toast('✔ Tersimpan'); reload(); });
+}
+
+/* ---------- ADMIN: HISTORY + EXPORT ---------- */
+let histCache = [];
+async function renderHist() {
+  histCache = await api('transactions?all=1');
+  $('content').innerHTML = `
+  <div class="panel">
+  <div class="topbar" style="margin-bottom:4px"><h3 style="margin:0">🗂 Seluruh Transaksi</h3><button class="iconBtn" onclick="exportCSV()">⬇ Export CSV</button></div>
+  <table><thead><tr><th>User</th><th>Tipe</th><th>Tanggal</th><th>Nama</th><th>Kategori</th><th>Jumlah</th></tr></thead>
+  <tbody>${histCache.map(r => `<tr><td>${esc(r.owner)}</td><td>${r.type === 'income' ? 'Pemasukan' : 'Pengeluaran'}</td><td>${r.date}</td><td>${esc(r.name)}</td><td>${esc(r.category || '-')}</td><td>${rupiah(r.amount)}</td></tr>`).join('') || '<tr><td colspan=6 class="mini">Belum ada data.</td></tr>'}</tbody></table>
+  </div>`;
+}
+function csvCell(v) {
+  let s = String(v ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // cegah formula injection di Excel
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+function exportCSV() {
+  let csv = 'User,Tipe,Tanggal,Nama,Kategori,Jumlah,Catatan\n';
+  histCache.forEach(r => {
+    csv += [r.owner, r.type === 'income' ? 'Pemasukan' : 'Pengeluaran', r.date, r.name, r.category, r.amount, r.note].map(csvCell).join(',') + '\n';
+  });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
+  a.download = 'cashflow_export.csv'; a.click();
+  toast('CSV diunduh.');
+}
+</script>
+</body>
+</html>

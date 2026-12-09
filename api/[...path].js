@@ -1,0 +1,256 @@
+import { neon } from '@neondatabase/serverless';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+
+const sql = neon(process.env.DATABASE_URL || 'postgres://invalid');
+const SECRET = process.env.JWT_SECRET;
+
+const UUID = /^[0-9a-f-]{36}$/i;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const USERNAME = /^[a-z0-9_.-]{3,30}$/;
+const MAX_AMOUNT = 9_999_999_999_999;
+const MAX_PROOF = 600_000; // karakter base64 (~450KB)
+
+/* ---------- Skema + admin awal (jalan sekali per instance) ---------- */
+let ready;
+function init() {
+  if (!ready) {
+    ready = (async () => {
+      await sql`CREATE TABLE IF NOT EXISTS users(
+        id SERIAL PRIMARY KEY,
+        username TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin','user')),
+        pass_hash TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+      await sql`CREATE TABLE IF NOT EXISTS transactions(
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        owner TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE ON UPDATE CASCADE,
+        type TEXT NOT NULL CHECK (type IN ('income','expense')),
+        date DATE NOT NULL,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
+        amount BIGINT NOT NULL CHECK (amount > 0),
+        note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+      await sql`CREATE INDEX IF NOT EXISTS idx_tx_owner_date ON transactions(owner, date DESC)`;
+      await sql`CREATE TABLE IF NOT EXISTS reimbursements(
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        owner TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE ON UPDATE CASCADE,
+        date DATE NOT NULL,
+        description TEXT NOT NULL,
+        amount BIGINT NOT NULL CHECK (amount > 0),
+        proof TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending','Disetujui','Ditolak')),
+        reason TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now())`;
+      const [{ n }] = await sql`SELECT count(*)::int AS n FROM users`;
+      if (n === 0) {
+        const au = (process.env.ADMIN_USERNAME || 'admin').toLowerCase();
+        const ap = process.env.ADMIN_PASSWORD;
+        if (!ap || ap.length < 8) throw new Error('Set ADMIN_PASSWORD (min. 8 karakter) di Environment Variables.');
+        await sql`INSERT INTO users(username,name,role,pass_hash)
+                  VALUES(${au},'Kepala Biro','admin',${await bcrypt.hash(ap, 10)})`;
+      }
+    })().catch(e => { ready = null; throw e; });
+  }
+  return ready;
+}
+
+/* ---------- Helpers ---------- */
+class HttpError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
+const bad = (msg, code = 400) => { throw new HttpError(code, msg); };
+
+function readCookie(req, name) {
+  const m = (req.headers.cookie || '').match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'));
+  return m ? m[1] : null;
+}
+function setSession(res, user) {
+  const token = jwt.sign({ u: user.username }, SECRET, { expiresIn: '7d' });
+  res.setHeader('Set-Cookie', `session=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`);
+}
+function clearSession(res) {
+  res.setHeader('Set-Cookie', 'session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0');
+}
+async function currentUser(req) {
+  const t = readCookie(req, 'session');
+  if (!t) return null;
+  try {
+    const { u } = jwt.verify(t, SECRET);
+    const [user] = await sql`SELECT username,name,role FROM users WHERE username=${u}`;
+    return user || null;
+  } catch { return null; }
+}
+const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
+function checkAmount(v) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0 || n > MAX_AMOUNT) bad('Jumlah harus bilangan bulat positif.');
+  return n;
+}
+function checkDate(v) {
+  if (!DATE.test(String(v)) || isNaN(Date.parse(v))) bad('Tanggal tidak valid.');
+  return String(v);
+}
+function checkPassword(p) {
+  if (typeof p !== 'string' || p.length < 8) bad('Password minimal 8 karakter.');
+  return p;
+}
+
+const TX_COLS = sql`id, owner, type, to_char(date,'YYYY-MM-DD') AS date, name, category, amount::float8 AS amount, note`;
+
+/* ---------- Router ---------- */
+export default async function handler(req, res) {
+  try {
+    if (!process.env.DATABASE_URL || !SECRET) bad('Server belum dikonfigurasi: set DATABASE_URL dan JWT_SECRET.', 500);
+    await init();
+
+    const url = new URL(req.url, 'http://x');
+    const [r0, r1, r2] = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
+    const m = req.method;
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+
+    /* --- Auth --- */
+    if (r0 === 'login' && m === 'POST') {
+      const username = str(body.username, 50).toLowerCase();
+      const [u] = await sql`SELECT * FROM users WHERE username=${username}`;
+      const ok = u && await bcrypt.compare(String(body.password ?? ''), u.pass_hash);
+      if (!ok) bad('Username atau password salah. Coba lagi, Detektif.', 401);
+      setSession(res, u);
+      return res.json({ username: u.username, name: u.name, role: u.role });
+    }
+    if (r0 === 'logout' && m === 'POST') { clearSession(res); return res.json({ ok: true }); }
+
+    const me = await currentUser(req);
+    if (!me) bad('Belum login.', 401);
+    const isAdmin = me.role === 'admin';
+    const adminOnly = () => { if (!isAdmin) bad('Khusus admin.', 403); };
+
+    if (r0 === 'me' && !r1 && m === 'GET') return res.json(me);
+
+    if (r0 === 'me' && r1 === 'password' && m === 'POST') {
+      const [u] = await sql`SELECT pass_hash FROM users WHERE username=${me.username}`;
+      if (!await bcrypt.compare(String(body.oldPassword ?? ''), u.pass_hash)) bad('Password lama salah.', 403);
+      const np = checkPassword(body.newPassword);
+      await sql`UPDATE users SET pass_hash=${await bcrypt.hash(np, 10)} WHERE username=${me.username}`;
+      return res.json({ ok: true });
+    }
+
+    /* --- Transaksi (pemasukan / pengeluaran) --- */
+    if (r0 === 'transactions') {
+      if (!r1 && m === 'GET') {
+        const all = isAdmin && url.searchParams.get('all') === '1';
+        const rows = all
+          ? await sql`SELECT ${TX_COLS} FROM transactions ORDER BY date DESC, created_at DESC`
+          : await sql`SELECT ${TX_COLS} FROM transactions WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
+        return res.json(rows);
+      }
+      if (!r1 && m === 'POST') {
+        const type = body.type;
+        if (!['income', 'expense'].includes(type)) bad('Tipe tidak valid.');
+        const name = str(body.name); if (!name) bad('Nama wajib diisi.');
+        const [row] = await sql`INSERT INTO transactions(owner,type,date,name,category,amount,note)
+          VALUES(${me.username},${type},${checkDate(body.date)},${name},${str(body.category, 60)},${checkAmount(body.amount)},${str(body.note, 500)})
+          RETURNING id`;
+        return res.status(201).json(row);
+      }
+      if (r1 && UUID.test(r1) && m === 'PUT') {
+        const name = str(body.name); if (!name) bad('Nama wajib diisi.');
+        const rows = await sql`UPDATE transactions SET date=${checkDate(body.date)}, name=${name},
+          category=${str(body.category, 60)}, amount=${checkAmount(body.amount)}, note=${str(body.note, 500)}
+          WHERE id=${r1} AND owner=${me.username} RETURNING id`;
+        if (!rows.length) bad('Data tidak ditemukan.', 404);
+        return res.json({ ok: true });
+      }
+      if (r1 && UUID.test(r1) && m === 'DELETE') {
+        const rows = await sql`DELETE FROM transactions WHERE id=${r1} AND owner=${me.username} RETURNING id`;
+        if (!rows.length) bad('Data tidak ditemukan.', 404);
+        return res.json({ ok: true });
+      }
+    }
+
+    /* --- Reimbursement --- */
+    if (r0 === 'reimb') {
+      const cols = sql`id, owner, to_char(date,'YYYY-MM-DD') AS date, description, amount::float8 AS amount, proof, note, status, reason`;
+      if (!r1 && m === 'GET') {
+        const all = isAdmin && url.searchParams.get('all') === '1';
+        const rows = all
+          ? await sql`SELECT ${cols} FROM reimbursements ORDER BY date DESC, created_at DESC`
+          : await sql`SELECT ${cols} FROM reimbursements WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
+        return res.json(rows);
+      }
+      if (!r1 && m === 'POST') {
+        const desc = str(body.description); if (!desc) bad('Deskripsi wajib diisi.');
+        const proof = String(body.proof || '');
+        if (proof && (!proof.startsWith('data:image/') || proof.length > MAX_PROOF)) bad('Bukti harus berupa gambar (maks. ±450KB).');
+        const [row] = await sql`INSERT INTO reimbursements(owner,date,description,amount,proof,note)
+          VALUES(${me.username},${checkDate(body.date)},${desc},${checkAmount(body.amount)},${proof},${str(body.note, 500)})
+          RETURNING id`;
+        return res.status(201).json(row);
+      }
+      if (r1 && UUID.test(r1) && r2 === 'decision' && m === 'POST') {
+        adminOnly();
+        if (body.action === 'approve') {
+          await sql`UPDATE reimbursements SET status='Disetujui', reason='' WHERE id=${r1} AND status='Pending'`;
+        } else if (body.action === 'reject') {
+          await sql`UPDATE reimbursements SET status='Ditolak', reason=${str(body.reason, 300) || 'Tidak disebutkan'} WHERE id=${r1} AND status='Pending'`;
+        } else bad('Aksi tidak valid.');
+        return res.json({ ok: true });
+      }
+    }
+
+    /* --- Kelola user (admin) --- */
+    if (r0 === 'users') {
+      adminOnly();
+      if (!r1 && m === 'GET') {
+        return res.json(await sql`SELECT username,name,role FROM users ORDER BY created_at`);
+      }
+      if (!r1 && m === 'POST') {
+        const username = str(body.username, 30).toLowerCase();
+        if (!USERNAME.test(username)) bad('Username 3–30 karakter: huruf kecil, angka, titik, strip, underscore.');
+        const role = body.role === 'admin' ? 'admin' : 'user';
+        const hash = await bcrypt.hash(checkPassword(body.password), 10);
+        try {
+          await sql`INSERT INTO users(username,name,role,pass_hash) VALUES(${username},${str(body.name, 80) || username},${role},${hash})`;
+        } catch (e) { if (String(e.message).includes('unique')) bad('Username sudah digunakan.', 409); throw e; }
+        return res.status(201).json({ ok: true });
+      }
+      if (r1 && USERNAME.test(r1) && r2 === 'reset' && m === 'POST') {
+        const hash = await bcrypt.hash(checkPassword(body.password), 10);
+        const rows = await sql`UPDATE users SET pass_hash=${hash} WHERE username=${r1} RETURNING id`;
+        if (!rows.length) bad('User tidak ditemukan.', 404);
+        return res.json({ ok: true });
+      }
+      if (r1 && USERNAME.test(r1) && !r2 && m === 'DELETE') {
+        if (r1 === me.username) bad('Tidak bisa hapus akun sendiri.');
+        await sql`DELETE FROM users WHERE username=${r1}`;
+        return res.json({ ok: true });
+      }
+    }
+
+    /* --- Impor data lama dari localStorage --- */
+    if (r0 === 'import' && m === 'POST') {
+      const rows = [];
+      for (const type of ['income', 'expense']) {
+        for (const x of (Array.isArray(body[type]) ? body[type] : []).slice(0, 2000)) {
+          const amount = Number(x.amount);
+          if (!DATE.test(String(x.date)) || !x.name || !Number.isInteger(amount) || amount <= 0 || amount > MAX_AMOUNT) continue;
+          rows.push([type, String(x.date), str(x.name), str(x.cat, 60), amount, str(x.note, 500)]);
+        }
+      }
+      if (rows.length) {
+        await sql`INSERT INTO transactions(owner,type,date,name,category,amount,note)
+          SELECT ${me.username}, t, d::date, n, c, a, o
+          FROM unnest(${rows.map(r => r[0])}::text[], ${rows.map(r => r[1])}::text[], ${rows.map(r => r[2])}::text[],
+                      ${rows.map(r => r[3])}::text[], ${rows.map(r => r[4])}::bigint[], ${rows.map(r => r[5])}::text[]) AS x(t,d,n,c,a,o)`;
+      }
+      return res.json({ imported: rows.length });
+    }
+
+    bad('Endpoint tidak ditemukan.', 404);
+  } catch (e) {
+    if (e instanceof HttpError) return res.status(e.code).json({ error: e.message });
+    console.error(e);
+    return res.status(500).json({ error: e.message?.startsWith('Set ADMIN') ? e.message : 'Kesalahan server.' });
+  }
+}
