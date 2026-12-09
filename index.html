@@ -111,6 +111,17 @@ tr:hover{background:var(--panel2);}
 .pill.in{background:var(--ok);color:#eaffea;}
 .pill.out{background:var(--danger);color:#ffeaea;}
 .pill.rb{background:var(--brown);color:var(--text);}
+
+/* popup konfirmasi / edit */
+.modalBack{position:fixed;inset:0;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;z-index:1000;padding:16px;animation:fadein .15s;}
+.modal{background:var(--panel);border:1px solid var(--goldDim);border-radius:10px;padding:22px;width:100%;max-width:440px;max-height:90vh;overflow-y:auto;box-shadow:0 10px 50px rgba(0,0,0,.8);}
+.modal h3{color:var(--gold);margin:0 0 10px;}
+.modalMsg{font-size:.88em;line-height:1.6;margin-bottom:4px;}
+.modal .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px;}
+.btn{padding:9px 16px;border-radius:5px;border:1px solid var(--brown);background:var(--panel2);color:var(--text);font-size:.85em;}
+.btn:hover{border-color:var(--gold);}
+.btn.gold{background:var(--gold);color:#1a1410;border:none;font-weight:bold;}
+.btn.danger{background:var(--danger);color:#ffeaea;border:none;font-weight:bold;}
 </style>
 </head>
 <body>
@@ -184,6 +195,49 @@ async function api(path, method = 'GET', body) {
 }
 async function run(fn) { try { return await fn(); } catch (e) { toast(e.message, true); } }
 
+/* ---------- Jendela popup (pengganti confirm/prompt) ---------- */
+function openModal(html, onClose) {
+  const back = document.createElement('div');
+  back.className = 'modalBack';
+  back.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}</div>`;
+  document.body.appendChild(back);
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  function close() { document.removeEventListener('keydown', onKey); back.remove(); if (onClose) onClose(); }
+  document.addEventListener('keydown', onKey);
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  return { el: back.firstChild, close };
+}
+// Konfirmasi Ya/Batal. message harus HTML yang sudah di-escape oleh pemanggil.
+function confirmBox({ title, message, okText = 'Hapus', danger = true }) {
+  return new Promise(res => {
+    let done = false;
+    const finish = v => { if (done) return; done = true; m.close(); res(v); };
+    const m = openModal(`<h3>${esc(title)}</h3><div class="modalMsg">${message}</div>
+      <div class="actions"><button type="button" class="btn" data-x="no">Batal</button>
+      <button type="button" class="btn ${danger ? 'danger' : 'gold'}" data-x="ok">${esc(okText)}</button></div>`, () => finish(false));
+    m.el.querySelector('[data-x=ok]').onclick = () => finish(true);
+    const no = m.el.querySelector('[data-x=no]'); no.onclick = () => finish(false); no.focus();
+  });
+}
+// Form isian dalam popup. Mengembalikan objek nilai, atau null bila dibatalkan.
+function formBox({ title, intro = '', fields, okText = 'Simpan' }) {
+  return new Promise(res => {
+    let done = false;
+    const finish = v => { if (done) return; done = true; m.close(); res(v); };
+    const m = openModal(`<h3>${esc(title)}</h3>${intro ? `<div class="modalMsg">${intro}</div>` : ''}
+      <form id="mForm">${fields.map(f => `<label>${esc(f.label)}</label><input id="mf_${f.id}" type="${f.type || 'text'}" value="${esc(f.value ?? '')}" ${f.attrs || ''}>`).join('')}
+      <div class="actions"><button type="button" class="btn" data-x="no">Batal</button>
+      <button type="submit" class="btn gold">${esc(okText)}</button></div></form>`, () => finish(null));
+    m.el.querySelector('[data-x=no]').onclick = () => finish(null);
+    m.el.querySelector('#mForm').addEventListener('submit', e => {
+      e.preventDefault();
+      const o = {}; fields.forEach(f => { o[f.id] = m.el.querySelector('#mf_' + f.id).value; });
+      finish(o);
+    });
+    const first = m.el.querySelector('input'); if (first) first.focus();
+  });
+}
+
 /* ---------- Session ---------- */
 let session = null;
 let pollTimer = null;
@@ -253,7 +307,7 @@ function formIsDirty() {
 function startPolling() {
   clearInterval(pollTimer);
   pollTimer = setInterval(() => {
-    if (!session || document.hidden || formIsDirty()) return;
+    if (!session || document.hidden || document.querySelector('.modalBack') || formIsDirty()) return;
     const f = views[activeTab]; if (f) f().catch(() => {});
   }, 6000);
 }
@@ -295,7 +349,7 @@ function passwordPanel() {
 }
 function bindPasswordPanel() {
   $('pwForm').addEventListener('submit', e => { e.preventDefault(); run(async () => {
-    await api('me/password', 'POST', { oldPassword: $('pwOld').value, newPassword: $('pwNew').value });
+    await api('password', 'POST', { oldPassword: $('pwOld').value, newPassword: $('pwNew').value });
     $('pwForm').reset(); toast('✔ Password diubah');
   }); });
 }
@@ -376,15 +430,36 @@ async function renderTx(type) {
     toast('✔ Tercatat di riwayat'); reload();
   }); });
 }
-function delTx(id) { if (!confirm('Hapus catatan ini?')) return; run(async () => { await api('transactions/' + id, 'DELETE'); toast('Dihapus'); reload(); }); }
-function editTx(id) {
+async function delTx(id) {
   const r = txCache.find(x => x.id === id); if (!r) return;
-  const amt = prompt('Ubah jumlah (USD):', r.amount); if (amt === null) return;
-  const name = prompt('Ubah ' + (r.type === 'income' ? 'sumber' : 'keperluan') + ':', r.name); if (name === null) return;
-  run(async () => {
-    await api('transactions/' + id, 'PUT', { date: r.date, name, category: r.category, amount: toNum(amt), note: r.note });
-    toast('✔ Diperbarui'); reload();
+  const ok = await confirmBox({
+    title: 'Hapus ' + (r.type === 'income' ? 'Pemasukan' : 'Pengeluaran') + '?',
+    message: `<b>${esc(r.name)}</b><br>${r.date} · <span class="money${r.type === 'income' ? '' : ' neg'}">${money(r.amount)}</span>
+      <br><span class="mini">Catatan ini akan dihapus permanen dan saldo ikut berubah.</span>`
   });
+  if (!ok) return;
+  await run(async () => { await api('transactions?id=' + id, 'DELETE'); toast('✔ Catatan dihapus'); });
+  reload();
+}
+async function editTx(id) {
+  const r = txCache.find(x => x.id === id); if (!r) return;
+  const isInc = r.type === 'income';
+  const v = await formBox({
+    title: 'Edit ' + (isInc ? 'Pemasukan' : 'Pengeluaran'), okText: 'Simpan Perubahan',
+    fields: [
+      { id: 'date', label: 'Tanggal *', type: 'date', value: r.date, attrs: 'required' },
+      { id: 'name', label: (isInc ? 'Sumber Pemasukan' : 'Keperluan') + ' *', value: r.name, attrs: 'required maxlength="200"' },
+      { id: 'amount', label: 'Jumlah (USD) *', type: 'number', value: r.amount, attrs: 'required min="0.01" step="0.01"' },
+      { id: 'category', label: 'Kategori', value: r.category, attrs: 'maxlength="60"' },
+      { id: 'note', label: 'Catatan', value: r.note, attrs: 'maxlength="500"' }
+    ]
+  });
+  if (!v) return;
+  await run(async () => {
+    await api('transactions?id=' + id, 'PUT', { date: v.date, name: v.name, category: v.category, amount: toNum(v.amount), note: v.note });
+    toast('✔ Perubahan disimpan');
+  });
+  reload();
 }
 
 /* ---------- USER: REIMBURSEMENT ---------- */
@@ -513,13 +588,22 @@ async function renderUsers() {
     toast('✔ Akun ditambahkan'); reload();
   }); });
 }
-function delUser(u) {
-  if (!confirm('Hapus user ' + u + '? Seluruh data miliknya ikut terhapus.')) return;
-  run(async () => { await api('users/' + encodeURIComponent(u), 'DELETE'); toast('User dihapus'); reload(); });
+async function delUser(u) {
+  const ok = await confirmBox({
+    title: 'Hapus User?',
+    message: `Akun <b>${esc(u)}</b> beserta seluruh pemasukan, pengeluaran, dan reimbursement miliknya akan dihapus permanen.`
+  });
+  if (!ok) return;
+  await run(async () => { await api('users?u=' + encodeURIComponent(u), 'DELETE'); toast('✔ User dihapus'); });
+  reload();
 }
-function resetPass(u) {
-  const np = prompt('Password baru untuk ' + u + ' (min. 8 karakter):'); if (!np) return;
-  run(async () => { await api('users/' + encodeURIComponent(u) + '/reset', 'POST', { password: np }); toast('✔ Password direset'); });
+async function resetPass(u) {
+  const v = await formBox({
+    title: 'Reset Password', okText: 'Reset', intro: `Password baru untuk <b>${esc(u)}</b> (minimal 8 karakter).`,
+    fields: [{ id: 'password', label: 'Password Baru *', type: 'password', attrs: 'required minlength="8" autocomplete="new-password"' }]
+  });
+  if (!v) return;
+  run(async () => { await api('users?u=' + encodeURIComponent(u) + '&op=reset', 'POST', { password: v.password }); toast('✔ Password direset'); });
 }
 
 /* ---------- ADMIN: REIMBURSEMENT MANAGEMENT ---------- */
@@ -540,10 +624,21 @@ async function renderAdminReimb() {
     <td>${r.status === 'Pending' ? `<button class="iconBtn" onclick="decide('${r.id}','approve')">Approve</button><button class="iconBtn danger" onclick="decide('${r.id}','reject')">Reject</button>` : '-'}</td>
   </tr>`).join('') || '<tr><td colspan=7 class="mini">Tidak ada data.</td></tr>'}</tbody></table></div>`;
 }
-function decide(id, action) {
+async function decide(id, action) {
   let reason = '';
-  if (action === 'reject') { reason = prompt('Alasan penolakan:'); if (reason === null) return; }
-  run(async () => { await api('reimb/' + id + '/decision', 'POST', { action, reason }); toast('✔ Tersimpan'); reload(); });
+  if (action === 'reject') {
+    const v = await formBox({
+      title: 'Tolak Reimbursement', okText: 'Tolak', intro: 'Tulis alasan penolakan agar user tahu.',
+      fields: [{ id: 'reason', label: 'Alasan *', attrs: 'required maxlength="300"' }]
+    });
+    if (!v) return;
+    reason = v.reason;
+  } else {
+    const ok = await confirmBox({ title: 'Setujui Reimbursement?', message: 'Pengajuan ini akan ditandai <b>Disetujui</b>.', okText: 'Setujui', danger: false });
+    if (!ok) return;
+  }
+  await run(async () => { await api('reimb?id=' + id + '&op=decision', 'POST', { action, reason }); toast('✔ Tersimpan'); });
+  reload();
 }
 
 /* ---------- ADMIN: RIWAYAT + EXPORT ---------- */

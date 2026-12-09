@@ -113,7 +113,8 @@ export default async function handler(req, res) {
     await init();
 
     const url = new URL(req.url, 'http://x');
-    const [r0, r1, r2] = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
+    const r0 = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean)[0];
+    const id = url.searchParams.get('id'), op = url.searchParams.get('op'), uname = url.searchParams.get('u');
     const m = req.method;
     const body = (req.body && typeof req.body === 'object') ? req.body : {};
 
@@ -133,9 +134,9 @@ export default async function handler(req, res) {
     const isAdmin = me.role === 'admin';
     const adminOnly = () => { if (!isAdmin) bad('Khusus admin.', 403); };
 
-    if (r0 === 'me' && !r1 && m === 'GET') return res.json(me);
+    if (r0 === 'me' && m === 'GET') return res.json(me);
 
-    if (r0 === 'me' && r1 === 'password' && m === 'POST') {
+    if (r0 === 'password' && m === 'POST') {
       const [u] = await sql`SELECT pass_hash FROM users WHERE username=${me.username}`;
       if (!await bcrypt.compare(String(body.oldPassword ?? ''), u.pass_hash)) bad('Password lama salah.', 403);
       const np = checkPassword(body.newPassword);
@@ -145,14 +146,14 @@ export default async function handler(req, res) {
 
     /* --- Transaksi (pemasukan / pengeluaran) --- */
     if (r0 === 'transactions') {
-      if (!r1 && m === 'GET') {
+      if (!id && !uname && m === 'GET') {
         const all = isAdmin && url.searchParams.get('all') === '1';
         const rows = all
           ? await sql`SELECT id, owner, type, to_char(date,'YYYY-MM-DD') AS date, name, category, amount::float8 AS amount, note, created_at FROM transactions ORDER BY date DESC, created_at DESC`
           : await sql`SELECT id, owner, type, to_char(date,'YYYY-MM-DD') AS date, name, category, amount::float8 AS amount, note, created_at FROM transactions WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
         return res.json(rows);
       }
-      if (!r1 && m === 'POST') {
+      if (!id && !uname && m === 'POST') {
         const type = body.type;
         if (!['income', 'expense'].includes(type)) bad('Tipe tidak valid.');
         const name = str(body.name); if (!name) bad('Nama wajib diisi.');
@@ -161,16 +162,16 @@ export default async function handler(req, res) {
           RETURNING id`;
         return res.status(201).json(row);
       }
-      if (r1 && UUID.test(r1) && m === 'PUT') {
+      if (id && UUID.test(id) && m === 'PUT') {
         const name = str(body.name); if (!name) bad('Nama wajib diisi.');
         const rows = await sql`UPDATE transactions SET date=${checkDate(body.date)}, name=${name},
           category=${str(body.category, 60)}, amount=${checkAmount(body.amount)}, note=${str(body.note, 500)}
-          WHERE id=${r1} AND owner=${me.username} RETURNING id`;
+          WHERE id=${id} AND owner=${me.username} RETURNING id`;
         if (!rows.length) bad('Data tidak ditemukan.', 404);
         return res.json({ ok: true });
       }
-      if (r1 && UUID.test(r1) && m === 'DELETE') {
-        const rows = await sql`DELETE FROM transactions WHERE id=${r1} AND owner=${me.username} RETURNING id`;
+      if (id && UUID.test(id) && m === 'DELETE') {
+        const rows = await sql`DELETE FROM transactions WHERE id=${id} AND owner=${me.username} RETURNING id`;
         if (!rows.length) bad('Data tidak ditemukan.', 404);
         return res.json({ ok: true });
       }
@@ -178,14 +179,14 @@ export default async function handler(req, res) {
 
     /* --- Reimbursement --- */
     if (r0 === 'reimb') {
-      if (!r1 && m === 'GET') {
+      if (!id && !uname && m === 'GET') {
         const all = isAdmin && url.searchParams.get('all') === '1';
         const rows = all
           ? await sql`SELECT id, owner, to_char(date,'YYYY-MM-DD') AS date, description, amount::float8 AS amount, proof, note, status, reason, created_at FROM reimbursements ORDER BY date DESC, created_at DESC`
           : await sql`SELECT id, owner, to_char(date,'YYYY-MM-DD') AS date, description, amount::float8 AS amount, proof, note, status, reason, created_at FROM reimbursements WHERE owner=${me.username} ORDER BY date DESC, created_at DESC`;
         return res.json(rows);
       }
-      if (!r1 && m === 'POST') {
+      if (!id && !uname && m === 'POST') {
         const desc = str(body.description); if (!desc) bad('Deskripsi wajib diisi.');
         const proof = String(body.proof || '');
         if (proof && (!proof.startsWith('data:image/') || proof.length > MAX_PROOF)) bad('Bukti harus berupa gambar (maks. ±450KB).');
@@ -194,12 +195,12 @@ export default async function handler(req, res) {
           RETURNING id`;
         return res.status(201).json(row);
       }
-      if (r1 && UUID.test(r1) && r2 === 'decision' && m === 'POST') {
+      if (id && UUID.test(id) && op === 'decision' && m === 'POST') {
         adminOnly();
         if (body.action === 'approve') {
-          await sql`UPDATE reimbursements SET status='Disetujui', reason='' WHERE id=${r1} AND status='Pending'`;
+          await sql`UPDATE reimbursements SET status='Disetujui', reason='' WHERE id=${id} AND status='Pending'`;
         } else if (body.action === 'reject') {
-          await sql`UPDATE reimbursements SET status='Ditolak', reason=${str(body.reason, 300) || 'Tidak disebutkan'} WHERE id=${r1} AND status='Pending'`;
+          await sql`UPDATE reimbursements SET status='Ditolak', reason=${str(body.reason, 300) || 'Tidak disebutkan'} WHERE id=${id} AND status='Pending'`;
         } else bad('Aksi tidak valid.');
         return res.json({ ok: true });
       }
@@ -208,10 +209,10 @@ export default async function handler(req, res) {
     /* --- Kelola user (admin) --- */
     if (r0 === 'users') {
       adminOnly();
-      if (!r1 && m === 'GET') {
+      if (!id && !uname && m === 'GET') {
         return res.json(await sql`SELECT username,name,role FROM users ORDER BY created_at`);
       }
-      if (!r1 && m === 'POST') {
+      if (!id && !uname && m === 'POST') {
         const username = str(body.username, 30).toLowerCase();
         if (!USERNAME.test(username)) bad('Username 3–30 karakter: huruf kecil, angka, titik, strip, underscore.');
         const role = body.role === 'admin' ? 'admin' : 'user';
@@ -221,15 +222,15 @@ export default async function handler(req, res) {
         } catch (e) { if (String(e.message).includes('unique')) bad('Username sudah digunakan.', 409); throw e; }
         return res.status(201).json({ ok: true });
       }
-      if (r1 && USERNAME.test(r1) && r2 === 'reset' && m === 'POST') {
+      if (uname && USERNAME.test(uname) && op === 'reset' && m === 'POST') {
         const hash = await bcrypt.hash(checkPassword(body.password), 10);
-        const rows = await sql`UPDATE users SET pass_hash=${hash} WHERE username=${r1} RETURNING id`;
+        const rows = await sql`UPDATE users SET pass_hash=${hash} WHERE username=${uname} RETURNING id`;
         if (!rows.length) bad('User tidak ditemukan.', 404);
         return res.json({ ok: true });
       }
-      if (r1 && USERNAME.test(r1) && !r2 && m === 'DELETE') {
-        if (r1 === me.username) bad('Tidak bisa hapus akun sendiri.');
-        await sql`DELETE FROM users WHERE username=${r1}`;
+      if (uname && USERNAME.test(uname) && m === 'DELETE') {
+        if (uname === me.username) bad('Tidak bisa hapus akun sendiri.');
+        await sql`DELETE FROM users WHERE username=${uname}`;
         return res.json({ ok: true });
       }
     }
